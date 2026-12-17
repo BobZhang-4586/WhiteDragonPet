@@ -10,7 +10,7 @@ class Preferences {
     public int[] frequency=new[]{100,100,100};
     public List<int> muted=new List<int>();
     public Dictionary<string,int> lengths=new Dictionary<string,int>();
-    public bool message=true,clouds=true,follow=true,expand=true,request=true,badge=true,sketch=true;
+    public bool message=true,clouds=true,follow=true,expand=true,request=true,badge=true,sketch=false;
     public bool preferPinned=true,pinIcon=true;
     public bool unread=true,celebrate=true,dot=true;
     public string codexFolder="";

@@ -31,7 +31,7 @@ partial class Pet {
         };
         static readonly int[][] cards={
             new[]{4*4,46*4+1,9*4+1,5*4+2,Motion.YawnPeak*4+3,52*4+2},
-            new[]{13*4+1,14*4+1,12*4+3,21*4+3,7*4+2,8*4+2},
+            new[]{13*4+1,14*4+1,12*4+3,21*4+3,Motion.Cheek*4+1,Motion.Cheek*4+2},
             new[]{72*4+3,7*4+2,69*4+3,71*4+3,11*4+2,12*4+2}
         };
         readonly Pet owner,sample=new Pet(true);
@@ -814,6 +814,8 @@ partial class Pet {
                 box.Shot("connection-small",.76f);
                 box.Press(70,613);box.Press(70,613);
                 if(box.pref.followLocal)throw new Exception("Local follow reset");
+                if(!owner.options.clouds || owner.options.sketch || owner.options.classicFont!=0)
+                    throw new Exception("Classic bubble and YaHei reset");
                 if(owner.options.gauge!=Preferences.Rings || !owner.options.Enabled(2,Motion.Lean))throw new Exception("Reset");
                 Console.WriteLine("PASS: gallery, sliders, per-mode switches, message, fonts, bubbles, quota, desktop, reset");
             }

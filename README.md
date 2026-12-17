@@ -8,6 +8,12 @@ Windows 10 / 11 64 位，需要 .NET Framework 4.8。下载并完整解压 `Whit
 
 双击小白或托盘头像，打开「连接诊断」。如果识别不到任务，请选择本机 Codex 数据目录（通常是 `.codex`）或其中的 `sessions`，然后运行一条本地任务。仅使用命令行时，请开启「无桌面窗口时跟随本地任务」。不需要提供密钥。
 
+## v1.1.0
+
+本版统一了站姿和坐姿的角色比例与配色，调整了眨眼、托腮、歪头笑、手机消息、伸懒腰和拖拽落座等动作。初次使用或恢复默认时采用经典气泡和微软雅黑。
+
+从 v1.0.0 升级时，先从托盘退出旧版，再用新版程序替换原位置的 `WhiteDragonPet.exe`。旧版的偏好和位置会沿用。若更换目录，请先从旧版关闭登录启动，再在新版中重新开启。
+
 ## Build from source
 
 Use 64-bit Windows 10 or 11 with .NET Framework 4.8 and Windows PowerShell 5.1 or PowerShell 7. Extract the whole project into a writable directory. Open PowerShell there and run
@@ -17,7 +23,7 @@ Use 64-bit Windows 10 or 11 with .NET Framework 4.8 and Windows PowerShell 5.1 o
 .\WhiteDragonPet.exe
 ```
 
-The build uses the .NET Framework C# compiler under the Windows directory and requires no package download. Four drawing sources turn the 25 PNG inputs in [art](art/) into 84 embedded animation strips. The seven application sources compile with those strips into one executable. Close the running pet before rebuilding the same output.
+The build uses the .NET Framework C# compiler under the Windows directory and requires no package download. The build embeds the 84 finished four-frame PNG strips under [character/strips](character/strips/) and compiles the Windows app. The [animation](animation/) folder contains pose mappings, timelines, clips and transitions. [PoseRenderer](rendering/PoseRenderer.cs) renders the character and furniture. Choose a new output name with `-OutputName` if a previous build exists.
 
 You can copy the executable alone to another compatible Windows computer. Keep the sources and artwork together to rebuild it. Position, preferences, login startup and Codex data belong to the local Windows user. If you relocate the executable, switch login startup off before moving it, then enable it again from the new location.
 

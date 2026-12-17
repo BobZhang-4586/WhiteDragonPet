@@ -8,7 +8,7 @@ partial class Pet {
     float sway,impulse;
     readonly Timer effects=new Timer();
     readonly System.Diagnostics.Stopwatch dotTime=new System.Diagnostics.Stopwatch();
-    bool pendingDot,flyRight;
+    bool pendingDot;
     int previewDot=-1;
     const int DotLifetime=32000;
     bool OnDesk{
@@ -40,7 +40,7 @@ partial class Pet {
         bool expired=dotTime.IsRunning && (t>=DotLifetime || !opened || !options.dot);
         if(expired)dotTime.Reset();
         int next=0;
-        if(dotTime.IsRunning && OnDesk){
+        if(dotTime.IsRunning && OnDesk && !motion.Completing){
             // The main pose timer already draws the quiet breathing frames.
             if(t>=1600 && t<6400)next=6400-t;
             else if(t>=7900 && t<14800)next=14800-t;
@@ -55,14 +55,10 @@ partial class Pet {
         }
     }
     void TrackEffects(){
-        if(motion.cell==Motion.Fly*4)
-            flyRight=options.dot && dotTime.IsRunning && dotTime.ElapsedMilliseconds<DotLifetime;
         if(!opened || !options.dot){dotTime.Reset();pendingDot=false;return;}
-        if(!OnDesk)return;
-        // A fresh bubble must not emerge through the extended hand or flip
-        // the plane's direction while it is already in flight.
-        int row=motion.cell/4;
-        if(pendingDot && row!=Motion.Fly && (row<Motion.ReachUp || row>Motion.StretchHold)){
+        // A notification arriving during completion waits for a clear desk.
+        if(!OnDesk || motion.Completing)return;
+        if(pendingDot){
             dotTime.Restart();pendingDot=false;WakeEffects();
         }
         if(dotTime.IsRunning && !effects.Enabled)WakeEffects();
@@ -89,22 +85,19 @@ partial class Pet {
         g.Restore(state);
     }
     // The paper airplane is an animation only. It never sends a real message.
-    static void DrawPlane(Graphics g,Rectangle dest,int frame,bool besideDot=false){
+    static void DrawPlane(Graphics g,Rectangle dest,int frame){
         var state=g.Save();
         float k=dest.Width/220f;
         g.TranslateTransform(dest.X,dest.Y);g.ScaleTransform(k,k);
         float t=frame/3f;
-        // Leave from the top of the phone. When Dot is above the laptop
-        // use the open side of the stage instead of crossing either face.
-        float direction=besideDot?1:-1;
-        float x=103+direction*(8+(besideDot?90:74)*t),y=118-27*t-33*t*t;
+        float x=95-74*t,y=118-27*t-33*t*t;
         using(var trail=new Pen(Color.FromArgb(170,244,237,255),1.8f){DashStyle=DashStyle.Dot})
         using(var line=new Pen(Color.FromArgb(106,78,150),1.4f){LineJoin=LineJoin.Round})
         using(var fold=new SolidBrush(Color.FromArgb(189,167,227))){
             if(frame>0){
-                g.DrawBezier(trail,103,119,103+direction*24*t,117,x-direction*17*t,y+24*t,x-direction*4,y+3);
+                g.DrawBezier(trail,103,119,103-24*t,117,x+17*t,y+24*t,x+4,y+3);
             }
-            g.TranslateTransform(x,y);g.ScaleTransform(-direction,1);g.RotateTransform(-15+31*t);
+            g.TranslateTransform(x,y);g.RotateTransform(-15+31*t);
             float scale=frame==0?.68f:frame==3?.78f:1;
             g.ScaleTransform(scale,scale);
             var paper=new[]{new Point(-11,-9),new Point(11,-4),new Point(5,1),new Point(5,9),new Point(0,6),new Point(-3,10)};
@@ -125,7 +118,7 @@ partial class Pet {
         p.AddBezier(-39,11,-52,-4,-45,-22,-28,-28);
         p.CloseFigure();return p;
     }
-    static void DrawDot(Graphics g,Rectangle dest,int ms,int cell=-1){
+    static void DrawDot(Graphics g,Rectangle dest,int ms){
         if(ms<0 || ms>=DotLifetime)return;
         double show=Ramp(ms/340.0)*Ramp((DotLifetime-ms)/440.0);
         if(show<.01)return;
@@ -134,13 +127,6 @@ partial class Pet {
         float x=dest.X+(39+18*(float)(1-show))*unit,y=dest.Y+110*unit;
         float k=Math.Max(.79f,unit)*(float)(.28+.72*show);
         float clearance=Math.Max(0,220-dest.Width)*.18f;
-        // Follow the arm on its way up and back. Using the pose also makes
-        // an interrupted or reversed stretch retrace the same path.
-        int row=cell/4,frame=cell%4;
-        double arm=row==Motion.ReachUp?(frame+1)/7.0:
-            row==Motion.StretchDesk?(frame==3?.12:frame==2?.66:(frame+5)/7.0):
-            row==Motion.StretchHold?1:0;
-        clearance+=(37*unit-clearance)*(float)Ramp(arm);
         g.TranslateTransform(x,y-(42*unit+clearance)*(float)show);
         g.ScaleTransform(k,k);
         using(var bubble=new GraphicsPath())
@@ -184,10 +170,7 @@ partial class Pet {
                     g.FillEllipse(eyes,dx-4.4f,-8-h/2,8.8f,h);
                 }
             }
-            if(joy>0){
-                pen.Width=3.2f;
-                g.DrawBezier(pen,-6*joy,3,-4*joy,3+7*joy,4*joy,3+7*joy,6*joy,3);
-            }
+
         }
         g.Restore(state);
     }
