@@ -396,13 +396,34 @@ class Feed {
             catch(IOException){lock(changedFiles)changedFiles.Add(f.FullName);}
         }
     }
-    readonly string root;
+    readonly string root,defaultFolder;
     DotSignal dots;
     readonly Func<bool> detect;
-    readonly bool followLocal;
+    readonly bool followLocal,paused;
     public string Folder {get{return root;}}
     public readonly string Source;
     public string Host="", Connection="正在检测";
+    public enum Problem { None, Window, Missing, Empty, Format, Permission, Retry, Paused }
+    public Problem Issue {get;private set;}
+    public string SuggestedFolder {get;private set;}
+    public bool NeedsFolder {get{return Issue==Problem.Missing || Issue==Problem.Permission ||
+        Issue==Problem.Empty || Issue==Problem.Format;}}
+    void Report(Problem problem,string message){
+        Issue=problem;Connection=message;
+        // Check only the directory's existence. Never inspect another profile's
+        // records until the user explicitly selects the suggested location.
+        SuggestedFolder=(problem==Problem.Missing || problem==Problem.Permission) && Source=="CODEX_HOME" &&
+            !string.Equals(root,defaultFolder,StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(defaultFolder)?defaultFolder:null;
+        if(SuggestedFolder!=null){
+            open=false;quota=null;StopWatching();dots.Pause();
+        }
+    }
+    public void Answer(Preferences options,bool allow){
+        if(SuggestedFolder==null)return;
+        if(allow)options.SelectFolder(SuggestedFolder);
+        else options.connectionPaused=true;
+    }
     public bool desktop;
     public static string Sessions(string value,bool manual){
         if(string.IsNullOrWhiteSpace(value))return null;
@@ -412,25 +433,47 @@ class Feed {
                 dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),dir.Substring(2));
             if(!Regex.IsMatch(dir,@"^[a-zA-Z]:\\") || dir.Substring(2).IndexOfAny(new[]{'*','?',':','"'})>=0)return null;
             dir=Path.GetFullPath(dir).TrimEnd('\\');
-            if(manual && string.Equals(Path.GetFileName(dir),"sessions",StringComparison.OrdinalIgnoreCase))return dir;
-            return dir+@"\sessions";
+            string child=dir+@"\sessions";
+            if(!Preferences.LocalDrive(child))return null;
+            if(string.Equals(Path.GetFileName(dir),"sessions",StringComparison.OrdinalIgnoreCase)){
+                // A real CODEX_HOME can itself be named sessions.
+                return !manual && Directory.Exists(child)?child:dir;
+            }
+            if(manual && !Directory.Exists(child)){
+                string nested=dir+@"\.codex\sessions";
+                if(Directory.Exists(nested))return nested;
+            }
+            return child;
         }catch(ArgumentException){}catch(NotSupportedException){}catch(IOException){}
         return null;
     }
+    public static bool ValidateImportedFolder(Preferences candidate){
+        if(string.IsNullOrEmpty(candidate.codexFolder) || candidate.connectionPaused)return true;
+        string dir=Sessions(candidate.codexFolder,true);
+        if(dir!=null && Directory.Exists(dir)){candidate.codexFolder=dir;return true;}
+        candidate.codexFolder="";
+        return false;
+    }
     public Feed(string folder=null):this(folder,null){}
-    public Feed(string folder,Preferences options,Func<bool> detector=null){
+    public Feed(string folder,Preferences options,Func<bool> detector=null)
+        :this(folder,options,detector,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex")){}
+    internal Feed(string folder,Preferences options,Func<bool> detector,string defaultHome){
+        defaultFolder=Sessions(defaultHome,false);
         detect=detector??Desktop;
         followLocal=options!=null && options.followLocal;
+        paused=folder==null && options!=null && options.connectionPaused;
         string manual=options==null?null:options.codexFolder;
         string env=Environment.GetEnvironmentVariable("CODEX_HOME");
-        if(folder!=null){
+        if(paused){
+            Source="已暂停";Report(Problem.Paused,"罢工中，未读取任务");
+        }else if(folder!=null){
             root=folder;Source="测试目录";desktop=open=true;nextDesktop=DateTime.MaxValue;
         }else if(!string.IsNullOrWhiteSpace(manual)){
             Source="手动选择";root=Sessions(manual,true);
         }else if(!string.IsNullOrWhiteSpace(env)){
             Source="CODEX_HOME";root=Sessions(env,false);
         }else{
-            Source="默认目录";root=Sessions(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"),false);
+            Source="默认目录";root=defaultFolder;
         }
         dots=new DotSignal(folder==null?null:Path.Combine(root,"DotTestLogs"));
     }
@@ -457,20 +500,26 @@ class Feed {
         }
         return null;
     }
+    internal static bool HostImage(string name,string path){
+        return !string.IsNullOrEmpty(path) &&
+            path.IndexOf(@"\resources\",StringComparison.OrdinalIgnoreCase)<0 &&
+            (name=="Codex" || (name=="ChatGPT" && PackageLogs(path)!=null));
+    }
     bool Desktop(){
         int owner;
-        if(hostWindow!=IntPtr.Zero && IsWindowVisible(hostWindow) &&
-           GetWindowThreadProcessId(hostWindow,out owner)!=0 && owner==hostPid)return true;
-        hostWindow=IntPtr.Zero;Host="";
-        foreach(string name in new[]{"ChatGPT","Codex"}){
+        bool cached=hostWindow!=IntPtr.Zero && IsWindowVisible(hostWindow) &&
+            GetWindowThreadProcessId(hostWindow,out owner)!=0 && owner==hostPid;
+        // The combined Windows app can be named ChatGPT. Prefer a dedicated
+        // Codex window if opened later, without losing the combined host.
+        foreach(string name in new[]{"Codex","ChatGPT"}){
+            if(cached && Host==name)return true;
             bool found=false;
             foreach(var p in Process.GetProcessesByName(name))using(p){
                 try{
-                    if(p.MainWindowHandle==IntPtr.Zero)continue;
+                    if(found || p.MainWindowHandle==IntPtr.Zero || !IsWindowVisible(p.MainWindowHandle))continue;
                     var path=p.MainModule.FileName;
-                    var logs=PackageLogs(path);
-                    if(!found && path.IndexOf(@"\resources\",StringComparison.OrdinalIgnoreCase)<0 &&
-                       (name=="Codex" || logs!=null)){
+                    if(HostImage(name,path)){
+                        var logs=PackageLogs(path);
                         if(logs==null){
                             var local=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Codex","Logs");
                             if(Directory.Exists(local))logs=local;
@@ -483,6 +532,7 @@ class Feed {
             }
             if(found)return true;
         }
+        hostWindow=IntPtr.Zero;Host="";
         return false;
     }
     // Only show an allowlisted action and, when safe, a short basename.
@@ -744,6 +794,8 @@ class Feed {
     }
     public bool dotMessage;
     public void Poll(bool watchUnread=true,bool watchDot=true,bool incremental=false){
+        // Only an explicit answer or a new connection from Settings can resume.
+        if(paused || SuggestedFolder!=null)return;
         if(DateTime.UtcNow>=nextDesktop){
             // The closed-host poll is 4.5s. Do not skip a full poll when reopening.
             desktop=detect();nextDesktop=DateTime.UtcNow.AddSeconds(desktop?5:4);
@@ -753,15 +805,15 @@ class Feed {
         open=desktop;
         if(!desktop || !watchDot)dots.Pause();
         if(!desktop && !followLocal){
-            Connection="等待桌面窗口";StopWatching();lastScan=now;return;
+            Report(Problem.Window,"等待桌面窗口");StopWatching();lastScan=now;return;
         }
-        if(desktop && watchDot)dotMessage=dots.Poll(now);
-        if(root==null){Connection="路径无效，请选择本机目录";return;}
+        if(root==null){Report(Problem.Missing,"路径无效，请选择本机目录");return;}
         if(!Directory.Exists(root)){
-            Connection="目录不存在或无法访问";StopWatching();quota=null;quotaTime=default(DateTime);
+            Report(Problem.Missing,"目录不存在或无法访问");StopWatching();quota=null;quotaTime=default(DateTime);
             files.Clear();titles.Clear();indexSize=-1;lastScan=default(DateTime);return;
         }
         try{
+            if(desktop && watchDot)dotMessage=dots.Poll(now);
             Titles();
             var receipts=desktop && watchUnread?DesktopRoute.Receipts(root):null;
             if(receipts!=lastReceipts){
@@ -784,8 +836,9 @@ class Feed {
             // An archived thread no longer has a rollout in the live sessions tree.
             jobs=running.OrderBy(s=>s.start).Select(s=>Snapshot(s,now)).ToArray();
             count=jobs.Length;
-            Connection=files.Count==0?"等待首条会话记录":!recognized?"尚未识别日志格式":
-                count>0?count+" 个任务进行中":"已连接，当前空闲";
+            if(files.Count==0)Report(Problem.Empty,"等待首条会话记录");
+            else if(!recognized)Report(Problem.Format,"尚未识别日志格式");
+            else Report(Problem.None,count>0?count+" 个任务进行中":"已连接，当前空闲");
             if(count>0){
                 if(!desktop){open=true;current=jobs[count-1];}
                 else{
@@ -798,7 +851,7 @@ class Feed {
             }
             else if((now-end).TotalSeconds<5){status=result;open=true;}
             lastScan=now;
-        }catch(IOException){Connection="读取失败，将自动重试";}
-        catch(UnauthorizedAccessException){Connection="没有读取权限";}
+        }catch(IOException){Report(Problem.Retry,"读取失败，将自动重试");}
+        catch(UnauthorizedAccessException){Report(Problem.Permission,"没有读取权限");}
     }
 }

@@ -11,9 +11,9 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("White Dragon Pet")]
 [assembly: AssemblyProduct("White Dragon Pet")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 partial class Pet:Form {
     [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -84,7 +84,6 @@ partial class Pet:Form {
     Point pointer;
     const int Extra=263;
     int scroll;
-
     const string instanceName="Local\\WhiteDragonPet_v1";
     readonly string config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WhiteDragonPet.position");
     readonly ContextMenuStrip menu=new ContextMenuStrip();
@@ -99,6 +98,7 @@ partial class Pet:Form {
     Pet(bool demo,bool windowCheck){
         testing=demo || windowCheck;
         options=testing?new Preferences():Preferences.Load();
+        firstLaunch=!testing && !File.Exists(config);
         feed=new Feed(null,options);
         motion.options=options;
         Text="小白 · Codex";FormBorderStyle=FormBorderStyle.None;
@@ -141,6 +141,10 @@ partial class Pet:Form {
         MouseDown+=(s,e)=>{
             if(menu.Visible)DismissMenuOutside(PointToScreen(e.Location),e.Button);
             if(e.Button!=MouseButtons.Left)return;
+            if(GuideVisible && GuideBox.Contains(e.Location)){
+                guidePress=GuideChoice(e.Location);
+                return;
+            }
             if(e.Clicks==2){pressed=false;Capture=false;BeginInvoke((Action)ShowSettings);return;}
             // The first pickup paints synchronously when the pointer
             // crosses the drag threshold. Use the press to start its decode.
@@ -176,7 +180,18 @@ partial class Pet:Form {
                 else Present();
             }
         };
-        MouseUp+=(s,e)=>Drop();
+        MouseUp+=(s,e)=>{
+            int choice=guidePress;guidePress=0;
+            if(e.Button==MouseButtons.Left && choice!=0 && GuideVisible && GuideChoice(e.Location)==choice){
+                if(choice==3)BeginInvoke((Action)(()=>{
+                    hintUntil=default(DateTime);ShowSettings();
+                    if(settings!=null)settings.ShowConnection();
+                    Present();
+                }));
+                else AnswerConnection(choice==1);
+            }
+            Drop();
+        };
         MouseCaptureChanged+=(s,e)=>{if(!Capture && drag)Drop();};
         MouseEnter+=(s,e)=>{hover=true;pointer=PointToClient(Cursor.Position);if(!drag)Present();};
         MouseWheel+=(s,e)=>{
@@ -232,6 +247,7 @@ partial class Pet:Form {
         if(menu.Visible)menu.Close();
         if(settings==null || settings.IsDisposed){
             settings=new SettingsPanel(this,false);
+            if(NeedsSetup)settings.ShowConnection();
             settings.FormClosed+=(s,e)=>{settings=null;};
             settings.Show();
         }
@@ -248,7 +264,6 @@ partial class Pet:Form {
         gripping=on;
     }
     static void Startup(bool on){
-
         dynamic w=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         if(File.Exists(link)){
             if(!string.Equals((string)w.CreateShortcut(link).TargetPath,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))
@@ -349,9 +364,75 @@ partial class Pet:Form {
         details=windows.Length==0?"暂无有效额度记录":(string.IsNullOrEmpty(q.plan_type)?"Codex":q.plan_type)+"  ·  "+feed.Updated+" 更新";
     }
     bool reading;
+    bool NeedsSetup{get{return options.connectionPaused || feed.NeedsFolder || feed.Issue==Feed.Problem.Window;}}
+    bool connectionSaveFailed;
+    void AnswerConnection(bool allow){
+        if(feed.SuggestedFolder==null)return;
+        feed.Answer(options,allow);
+        connectionSaveFailed=!testing && !options.Save();
+        Reconnect();
+        if(settings!=null && !settings.IsDisposed)settings.ConnectionChanged();
+        if(!testing){
+            Present();
+            if(connectionSaveFailed)MessageBox.Show(this,"选择已生效，但没能保存。下次启动时可能需要重新选择。",
+                "小白 · 保存失败",MessageBoxButtons.OK,MessageBoxIcon.None);
+        }
+    }
+    // Show one quiet setup hint after the host has had time to create its files.
+    // A decision about a different directory stays visible until answered.
+    int guidePress;
+    DateTime missingSince;
+    bool hintShown,firstLaunch;
+    DateTime hintUntil;
+    void CheckGuide(DateTime now){
+        if(feed.desktop)firstLaunch=false;
+        if((!feed.NeedsFolder && !(firstLaunch && feed.Issue==Feed.Problem.Window)) || feed.SuggestedFolder!=null){
+            missingSince=hintUntil=default(DateTime);
+            return;
+        }
+        if(missingSince==default(DateTime))missingSince=now;
+        if(!hintShown && settings==null && (now-missingSince).TotalSeconds>=12){
+            hintShown=true;hintUntil=now.AddSeconds(18);
+        }
+    }
+    bool GuideVisible{get{return !entry && !drag && status=="" && jobs.Length==0 &&
+        (feed.SuggestedFolder!=null || (options.clouds && DateTime.UtcNow<hintUntil));}}
+    Rectangle GuideBox{get{return new Rectangle(Clamp(CenterX-178,5,Width-361),
+        below?Foot+9:Foot-size-131,356,118);}}
+    Rectangle GuideButton(bool allow){
+        var r=GuideBox;return new Rectangle(r.Left+(allow?14:184),r.Top+72,158,36);
+    }
+    int GuideChoice(Point p){
+        if(!GuideBox.Contains(p))return 0;
+        if(feed.SuggestedFolder==null)return 3;
+        return GuideButton(true).Contains(p)?1:GuideButton(false).Contains(p)?2:0;
+    }
+    void DrawGuide(Graphics g){
+        var r=GuideBox;
+        Pill(g,r,Color.GhostWhite,Color.FromArgb(118,95,139));
+        bool ask=feed.SuggestedFolder!=null;
+        bool noHost=feed.Issue==Feed.Problem.Window;
+        g.DrawString(ask?"找到默认目录啦，要读取任务吗？":noHost?"还没看到 Codex 窗口":"还没找到本机任务",heading,ink,
+            new Rectangle(r.X,r.Y+5,r.Width,32),center);
+        g.DrawString(ask?"这里可能是另一个账号的记录":noHost?"打开桌面版，或点这里设置命令行":feed.Issue==Feed.Problem.Empty?
+            "先在 Codex 里发一条新任务试试":"点这里检查连接，选择会话目录",note,ink,
+            new Rectangle(r.X,r.Y+35,r.Width,31),center);
+        var purple=Color.FromArgb(115,78,159);
+        if(!ask){
+            var button=new Rectangle(r.X+82,r.Y+72,192,36);
+            Pill(g,button,purple);g.DrawString("打开连接诊断",font,Brushes.White,button,center);
+            return;
+        }
+        var yes=GuideButton(true);var no=GuideButton(false);
+        Pill(g,yes,purple);Pill(g,no,Color.FromArgb(235,227,248));
+        g.DrawString("允许读取",font,Brushes.White,yes,center);
+        g.DrawString("不读，罢工！",font,ink,no,center);
+    }
     void Reconnect(){
         if(!reading)feed.StopWatching();
         feed=new Feed(null,options);
+        guidePress=0;missingSince=hintUntil=default(DateTime);
+        if(options.connectionPaused)opened=false;
         jobs=new Feed.Job[0];current=null;unread=scroll=0;status="";
         motion.inbox=motion.finished=pendingDot=false;dotTime.Reset();
         UpdateLimits();
@@ -365,6 +446,7 @@ partial class Pet:Form {
             bool watchDot=options.dot,watchUnread=options.unread;
             await Task.Run(()=>active.Poll(watchUnread,watchDot,true));
             if(active!=feed || IsDisposed)return;
+            CheckGuide(DateTime.UtcNow);
             var previous=status;
             bool wake=opened!=feed.open || feed.notify || feed.finished || feed.dotMessage || unread!=feed.unread;
             opened=feed.open;jobs=feed.jobs;current=feed.current;
@@ -825,6 +907,7 @@ partial class Pet:Form {
             g.InterpolationMode=InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode=PixelOffsetMode.Half;
             Sprite(g,motion.cell);
+            if(GuideVisible){DrawGuide(g);return;}
             if(!OnDesk)return;
             if(FaceIndex!=0)g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAlias;
             if(!reuse)Tasks(g);

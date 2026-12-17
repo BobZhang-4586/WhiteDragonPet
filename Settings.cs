@@ -62,7 +62,7 @@ partial class Pet {
         bool pause,dirty,failed,reset,login,moving,showExamples;
         Point down;
         Target sliding;
-        string warning="";
+        string warning="",notice="";
         public SettingsPanel(Pet parent,bool testing){
             owner=parent;test=testing;Text="小白 · 桌宠设置";
             AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
@@ -103,6 +103,7 @@ partial class Pet {
             flush.Stop();
             if(test || owner.testing || !dirty)return;
             failed=!pref.Save();dirty=failed;
+            if(!failed)owner.connectionSaveFailed=false;
             Invalidate();
         }
         void Changed(){
@@ -120,12 +121,14 @@ partial class Pet {
         }
         void Go(int tab){
             page=tab;active=keyboard=-1;reset=showExamples=false;
-            warning="";StartExample();Invalidate();
+            warning=notice="";StartExample();Invalidate();
         }
         void Restore(){
             if(!reset){reset=true;Invalidate();return;}
             reset=false;
-            owner.options=new Preferences();owner.motion.options=pref;lastGauge=Preferences.Rings;
+            // Reset appearance and behavior without authorizing a different profile.
+            owner.options=new Preferences{codexFolder=pref.codexFolder,connectionPaused=pref.connectionPaused};
+            owner.motion.options=pref;lastGauge=Preferences.Rings;
             if(!test){owner.Reconnect();owner.ResizePet(240);}
             Changed();
         }
@@ -299,7 +302,7 @@ partial class Pet {
                 TextAt(g,tabs[i],i==page?h:body,i==page?violet:dark,57,y,103,50);
                 Area(box,()=>Go(j));
             }
-            if(reset)TextAt(g,"保留位置和自启设置",detail,muted,9,546,160,44,StringAlignment.Center);
+            if(reset)TextAt(g,"保留连接、位置和自启",detail,muted,9,546,160,44,StringAlignment.Center);
             var restore=new Rectangle(14,597,146,44);
             if(Hot || reset)Box(g,restore,Color.White,12,border);
             Glyph(g,5,28,607,violet);
@@ -317,6 +320,7 @@ partial class Pet {
                 TextAt(g,dirty?"正在保存":"自动保存",small,muted,58,649,112);
             }
             if(warning!="")TextAt(g,warning,small,Color.Firebrick,X,650,L,30);
+            else if(notice!="")TextAt(g,notice,small,violet,X,650,L,30);
         }
         void Actions(Graphics g){
             Segments(g,new Rectangle(X,102,L,47),modes,mode,i=>{mode=i;StartExample();Invalidate();});
@@ -475,15 +479,73 @@ partial class Pet {
             Option(g,377,12,"从任务栏爬上来",pref.entrance,()=>{pref.entrance=!pref.entrance;Changed();},
                 true,"启动时先探头、攀住边沿，再回到上次的位置。");
             Option(g,461,9,"登录 Windows 时启动",login,ChangeLogin,true,"登录后自动打开小白。");
-            Button(g,new Rectangle(X,563,226,48),"回到右下角",()=>{
+            Button(g,new Rectangle(X,554,148,46),"回到右下角",()=>{
                 if(!test){owner.ResetHome();owner.LayoutPet();owner.Save();owner.Present();}
                 StartExample();Invalidate();
             });
-            TextAt(g,"也可以直接拖动小白来换位置。",small,muted,X,615,L);
+            Button(g,new Rectangle(X+161,554,148,46),"导出配置",()=>Transfer(false));
+            Button(g,new Rectangle(X+322,554,148,46),"导入配置",()=>Transfer(true));
+            TextAt(g,"配置保存在本机，不含任务内容、位置或启动项。",small,muted,X,609,L);
         }
+        void Transfer(bool importing){
+            if(test || owner.testing)return;
+            warning=notice="";
+            using(FileDialog dialog=importing?(FileDialog)new OpenFileDialog{CheckFileExists=true}:
+                    new SaveFileDialog{FileName="小白配置.json",OverwritePrompt=true}){
+                dialog.Filter="小白配置 (*.json)|*.json";
+                dialog.DefaultExt="json";dialog.AddExtension=true;dialog.RestoreDirectory=true;
+                dialog.Title=importing?"从本机导入小白配置":"导出小白配置到本机";
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                try{
+                    if(importing)ImportSettings(dialog.FileName);
+                    else{
+                        bool include=false;
+                        if(!pref.connectionPaused && !string.IsNullOrEmpty(pref.codexFolder)){
+                            var result=MessageBox.Show(this,"是否附带本机的 Codex 目录？路径可能含有用户名，分享给别人请选“否”。",
+                                "导出配置",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2);
+                            if(result==DialogResult.Cancel)return;
+                            include=result==DialogResult.Yes;
+                        }
+                        pref.Export(dialog.FileName,owner.size,include);
+                        notice=include?"已导出，文件包含本机目录，请勿公开分享。":"已导出，不含本机路径和会话。";
+                    }
+                }catch(Exception e){
+                    if(!(e is IOException || e is UnauthorizedAccessException || e is InvalidDataException ||
+                        e is ArgumentException || e is InvalidOperationException || e is FormatException ||
+                        e is OverflowException || e is InvalidCastException || e is NotSupportedException))throw;
+                    warning=importing?"无法导入，请选择本机的有效小白配置。":"无法导出，请选择可写的本机 JSON 文件。";
+                }
+                Invalidate();
+            }
+        }
+        void ImportSettings(string file){
+            int size=owner.size;
+            var candidate=pref.ReadImport(file,ref size);
+            bool valid=Feed.ValidateImportedFolder(candidate);
+            string info=candidate.connectionPaused?"保留当前罢工状态。":
+                !valid?"原 Codex 目录无效，将忽略并重新识别。":
+                string.IsNullOrEmpty(candidate.codexFolder)?"自动识别本机 Codex 目录。":
+                "将读取以下目录的本机任务："+Environment.NewLine+candidate.codexFolder;
+            string summary="将应用动作、气泡、额度和 "+size+" px 显示设置。"+Environment.NewLine+info;
+            if(candidate.followLocal && !pref.followLocal)summary+=Environment.NewLine+"配置已开启无桌面窗口时跟随本地任务。";
+            if(MessageBox.Show(this,summary,"应用导入的配置？",MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
+            SaveChanges();
+            if(failed || !candidate.Save()){warning="无法保存新配置，原设置已保留。";return;}
+            owner.options=candidate;owner.motion.options=candidate;
+            lastGauge=pref.gauge==Preferences.Bars?Preferences.Bars:Preferences.Rings;
+            owner.Reconnect();owner.ResizePet(size);
+            Changed();flush.Stop();dirty=false;owner.connectionSaveFailed=false;
+            notice=!valid?"已导入，已忽略失效目录，正在重新识别。":
+                pref.connectionPaused?"已导入。保持罢工，选好目录即可复工。":"已导入配置。位置和开机启动未改变。";
+        }
+        bool StandPreview{get{return pref.connectionPaused || owner.feed.SuggestedFolder!=null;}}
         public void ConnectionChanged(){
-            if(page==5)Invalidate();
+            if(page!=5)return;
+            if(sample.opened==StandPreview)StartExample();
+            Invalidate();
         }
+        public void ShowConnection(){Go(5);}
         void ApplyConnection(){
             warning="";
             if(!test)owner.Reconnect();
@@ -491,24 +553,28 @@ partial class Pet {
         }
         void PickFolder(){
             if(test || owner.testing)return;
-            using(var dialog=new FolderBrowserDialog{Description="选择 Codex 数据目录或其中的 sessions 文件夹",ShowNewFolderButton=false}){
+            using(var dialog=new FolderBrowserDialog{Description="选 .codex 或它的 sessions 文件夹，不要选软件安装目录",ShowNewFolderButton=false}){
+                dialog.SelectedPath=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 var folder=Feed.Sessions(dialog.SelectedPath,true);
                 if(folder==null || !Directory.Exists(folder)){
                     warning="未找到本机 sessions 文件夹，已保留原设置。";Invalidate();return;
                 }
-                pref.codexFolder=folder;
+                pref.SelectFolder(folder);
                 ApplyConnection();
             }
         }
         void ConnectionSettings(Graphics g){
             var feed=owner.feed;
             bool manual=!string.IsNullOrWhiteSpace(pref.codexFolder);
-            string host=test?"Codex":feed.Host.Length>0?feed.Host:"未检测到窗口";
-            string state=test?"1 个任务进行中":!owner.Visible?"已隐藏，监测暂停":feed.Connection;
-            string usage=test?"已收到有效报告":owner.windows.Length>0?"已收到有效报告":"等待有效报告";
-            string source=test?"默认目录":feed.Source;
-            string path=test || source=="默认目录"?@"%USERPROFILE%\.codex\sessions":feed.Folder??"路径无效";
+            bool paused=pref.connectionPaused,ask=feed.SuggestedFolder!=null;
+            bool demo=test && feed.Issue==Feed.Problem.None;
+            string host=paused?"已暂停检测":demo?"Codex":feed.Host.Length>0?feed.Host:"未检测到窗口";
+            string state=demo?"1 个任务进行中":!test && !owner.Visible?"已隐藏，监测暂停":feed.Connection;
+            string usage=paused || ask?"未读取":demo || owner.windows.Length>0?"已收到有效报告":"等待有效报告";
+            string source=demo?"默认目录":feed.Source;
+            string path=paused?"没有读取会话，选好目录就能复工。":source=="默认目录"?
+                @"%USERPROFILE%\.codex\sessions":feed.Folder??"路径无效";
             if(path.Length>39)path="…"+path.Substring(path.Length-38);
             Box(g,new Rectangle(X,103,L,173),lilac,18);
             string[] labels={"桌面窗口","会话记录","剩余额度"},values={host,state,usage};
@@ -521,17 +587,35 @@ partial class Pet {
             TextAt(g,"会话目录",h,dark,X,297,130,36);
             TextAt(g,source,small,violet,X+130,297,L-130,36,StringAlignment.Far);
             TextAt(g,path,small,muted,X,336,L,32);
-            Button(g,new Rectangle(X,383,148,45),"选择目录",PickFolder,manual);
-            Button(g,new Rectangle(X+161,383,148,45),"自动识别",()=>{pref.codexFolder="";ApplyConnection();},!manual);
+            Button(g,new Rectangle(X,383,148,45),"选择目录",PickFolder,manual || paused || (feed.NeedsFolder && !ask));
+            Button(g,new Rectangle(X+161,383,148,45),paused?"恢复自动识别":"自动识别",()=>{
+                pref.SelectFolder("");ApplyConnection();
+            },!manual && !paused && !feed.NeedsFolder);
             Button(g,new Rectangle(X+322,383,148,45),"重新检测",()=>{
                 warning="";if(!test)owner.Reconnect();Invalidate();
             });
-            TextAt(g,"可选择 Codex 数据目录，或其中的 sessions 文件夹。",small,muted,X,438,L,31);
-            Option(g,486,18,"无桌面窗口时跟随本地任务",pref.followLocal,
-                ()=>{pref.followLocal=!pref.followLocal;ApplyConnection();},true,"适用于命令行任务。没有任务时，小白照常休闲。");
+            string tip=ask?"默认目录可能属于另一账号。允许我读取吗？":
+                paused?"点「选择目录」指定会话位置，或恢复自动识别。":
+                feed.Issue==Feed.Problem.Window?"先打开 Codex 桌面版。只用命令行请开启下方选项。":
+                feed.Issue==Feed.Problem.Empty?"先在本机发一条新任务，我会自动检测。":
+                feed.Issue==Feed.Problem.Format?"记录格式无法识别，请检查目录或新建本机任务。":
+                feed.NeedsFolder?"点「选择目录」，选 .codex 或 sessions 文件夹。":
+                feed.Issue==Feed.Problem.Retry?"读取暂时中断，我会自动重试。":
+                "我会跟随本机记录。更换目录时再手动选择。";
+            TextAt(g,tip,small,muted,X,438,L,31);
+            if(ask){
+                Button(g,new Rectangle(X,489,226,52),"允许读取默认目录",()=>owner.AnswerConnection(true),true);
+                Button(g,new Rectangle(X+244,489,226,52),"不读，罢工！",()=>owner.AnswerConnection(false));
+            }else{
+                Option(g,486,18,"无桌面窗口时跟随本地任务",pref.followLocal,
+                    ()=>{pref.followLocal=!pref.followLocal;ApplyConnection();},!paused,"适用于命令行任务。没有任务时，小白照常休闲。");
+            }
             Box(g,new Rectangle(X,575,L,68),lilac,13);
-            TextAt(g,"自动识别会先检查 CODEX_HOME，再使用默认目录。",detail,muted,X+13,580,L-26,28);
-            TextAt(g,"只读取本机记录。云端或远程任务可能无法显示。",detail,muted,X+13,607,L-26,28);
+            TextAt(g,ask?@"默认目录为 %USERPROFILE%\.codex\sessions":
+                "选择会话数据目录，不要选 Codex 安装目录。",detail,muted,X+13,580,L-26,28);
+            TextAt(g,ask?"未获允许前不读取。拒绝后保持站立，随时可复工。":
+                "仅支持本机记录。云端或远程任务可能无法显示。",detail,muted,X+13,607,L-26,28);
+            if(owner.connectionSaveFailed)TextAt(g,"未能保存，本次选择仅在当前运行期间生效。",small,Color.Firebrick,X,650,L,30);
         }
         static Limits.Window[] ExampleWindows(bool five){
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -556,11 +640,11 @@ partial class Pet {
             sample.windows=page==3?ExampleWindows(pref.five):new Limits.Window[0];
             sample.details="Plus · 模拟额度";sample.hover=sample.expanded=false;
             sample.Arrange(new Point(800,1080),new Rectangle(0,0,1600,1080));
-            int state=page==0?mode:page==4?Preferences.Free:Preferences.Busy;
+            int state=page==0?mode:page==4 || (page==5 && StandPreview)?Preferences.Free:Preferences.Busy;
             sample.unread=page==1 && reaction==1?3:0;
             sample.previewDot=-1;
             int clip=page==0?action:page==1?reaction==0 && pref.message?Motion.Message:reaction==1 && pref.celebrate?Motion.Send:Motion.Type:
-                page==4?pref.entrance?Motion.Climb:Motion.Stand:Motion.Type;
+                page==4?pref.entrance?Motion.Climb:Motion.Stand:state==Preferences.Free?Motion.Stand:Motion.Type;
             sample.opened=state!=Preferences.Free;
             sample.motion.range=-78;
             sample.motion.Example(state,clip);
@@ -633,7 +717,7 @@ partial class Pet {
             string name=page==0?names[mode][selected]:page==1?events[reaction]:
                 page==2?pref.clouds?pref.sketch?"手绘气泡":"经典气泡":"气泡已隐藏":
                 page==3?pref.gauge==Preferences.Hidden?"额度已隐藏":pref.gauge==Preferences.Rings?"桌角圆环":"底部横条":
-                page==5?"工作状态示例":owner.size+" px";
+                page==5?pref.connectionPaused?"罢工中":StandPreview?"等你选择":"工作状态示例":owner.size+" px";
             string info=page==0?modes[mode]+"  ·  "+(pref.Enabled(mode,action)?"已启用":"已关闭，仍可预览"):
                 page==1?(reaction==0?pref.message:reaction==1?pref.celebrate:pref.dot)?"示例动画  ·  全程静音":"动作已关闭":page==2?pref.clouds && pref.expand?"移入预览区可展开示例对话":"使用示例对话":
                 page==3?"示例数据，实际按账号显示":page==5?"实际连接状态见左侧":pref.entrance?"启动时从任务栏爬上来":"启动时直接出现";
@@ -758,7 +842,63 @@ partial class Pet {
             owner.settings.Press(W-33,33);
             if(owner.settings!=null)throw new Exception("X did not close settings");
         }
+        static void VerifyConnection(){
+            // Test process only. Neither option may inspect the user's own sessions.
+            string previous=Environment.GetEnvironmentVariable("CODEX_HOME");
+            string demo=Path.GetFullPath("demo-home");
+            string fallback=Directory.CreateDirectory(Path.Combine(demo,"sessions")).FullName;
+            try{
+                Environment.SetEnvironmentVariable("CODEX_HOME","invalid-relative-path");
+                using(var p=new Pet(false,true))
+                using(var panel=new SettingsPanel(p,true)){
+                    p.entry=false;p.motion.SkipEntry();p.motion.cell=Motion.Stand*4;
+                    p.feed=new Feed(null,p.options,()=>true,demo);
+                    p.feed.Host="Codex";p.feed.Poll(false,false);
+                    if(!p.GuideVisible || p.feed.SuggestedFolder!=fallback)throw new Exception("Missing permission prompt");
+                    panel.ShowConnection();panel.Shot("connection-ask",1);
+                    foreach(int dim in new[]{160,200,240,280,320}){
+                        p.ClearPoseCache();p.size=dim;p.LayoutPet();
+                        var screen=new Rectangle(0,0,1366,768);
+                        foreach(var feet in new[]{new Point(dim/2,dim+6),new Point(1365-dim/2,768)}){
+                            p.Arrange(feet,screen);
+                            Rectangle box=p.GuideBox;box.Offset(p.origin);
+                            if(!screen.Contains(box) || !p.ClientRectangle.Contains(p.GuideBox))
+                                throw new Exception("Guide clipped");
+                            p.PaintPet();
+                            if(dim==240)p.buffer.Save(p.below?"ask-below.png":"ask-above.png",ImageFormat.Png);
+                        }
+                    }
+                    var no=p.GuideButton(false);
+                    var click=new MouseEventArgs(MouseButtons.Left,1,no.X+35,no.Y+12,0);
+                    p.OnMouseDown(click);p.OnMouseUp(click);
+                    if(!p.options.connectionPaused || p.opened || p.GuideVisible)throw new Exception("Pause button");
+                    panel.ConnectionChanged();panel.Shot("connection-paused",.84f);
+                    panel.Restore();panel.Restore();
+                    if(!p.options.connectionPaused)throw new Exception("Reset resumed reading");
+                    panel.Press(X+220,400);
+                    if(p.options.connectionPaused || p.options.codexFolder!="")throw new Exception("Resume button");
+                    p.feed=new Feed(null,p.options,()=>true,demo);p.feed.Host="Codex";p.feed.Poll(false,false);
+                    panel.ConnectionChanged();panel.Shot("connection-ask-small",.76f);
+                    panel.Press(X+98,510);
+                    if(p.options.connectionPaused || p.feed.Folder!=fallback)throw new Exception("Allow button");
+                    panel.Restore();panel.Restore();
+                    if(p.options.codexFolder!=fallback)throw new Exception("Reset switched profile");
+                    p.feed=new Feed(null,new Preferences(),()=>true,Path.Combine(demo,"none"));
+                    p.feed.Poll(false,false);
+                    var now=DateTime.UtcNow;
+                    p.CheckGuide(now);
+                    if(p.GuideVisible)throw new Exception("Premature hint");
+                    p.CheckGuide(now.AddSeconds(13));
+                    if(!p.GuideVisible || p.GuideChoice(p.GuideBox.Location)!=3)throw new Exception("No setup hint");
+                    p.PaintPet();p.buffer.Save("connection-guide.png",ImageFormat.Png);
+                    p.hintUntil=now.AddSeconds(-1);
+                    p.CheckGuide(now.AddMinutes(2));
+                    if(p.GuideVisible)throw new Exception("Repeated setup hint");
+                }
+            }finally{Environment.SetEnvironmentVariable("CODEX_HOME",previous);}
+        }
         public static void Verify(){
+            VerifyConnection();
             using(var owner=new Pet(true))
             using(var box=new SettingsPanel(owner,true)){
                 box.mode=2;box.Go(0);box.Seek(Motion.ReadCloser*4);
