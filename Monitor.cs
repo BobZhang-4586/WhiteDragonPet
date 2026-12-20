@@ -624,7 +624,9 @@ class Feed {
         }
         return result==null?text:result.ToString();
     }
-    static readonly Regex standard=new Regex(@"^\{""timestamp"":""([^""]+)"",""type"":""([a-z_]+)"",""payload"":\{""type"":""([a-z_]+)""");
+    // Newer rollouts insert a numeric ordinal after the timestamp. Match both
+    // headers before the bounded JSON fallback, even when the body exceeds 4 KiB.
+    static readonly Regex standard=new Regex(@"^\{""timestamp"":""([^""]+)"",(?:""ordinal"":[0-9]+,)?""type"":""([a-z_]+)"",""payload"":\{""type"":""([a-z_]+)""");
     class Header {
         public string timestamp {get;set;}
         public string type {get;set;}

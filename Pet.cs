@@ -11,9 +11,9 @@ using System.Threading.Tasks;
 
 [assembly: AssemblyTitle("White Dragon Pet")]
 [assembly: AssemblyProduct("White Dragon Pet")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyInformationalVersion("1.1.2")]
 
 partial class Pet:Form {
     [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
@@ -448,6 +448,7 @@ partial class Pet:Form {
             if(active!=feed || IsDisposed)return;
             CheckGuide(DateTime.UtcNow);
             var previous=status;
+            var previousMain=MainJob;
             bool wake=opened!=feed.open || feed.notify || feed.finished || feed.dotMessage || unread!=feed.unread;
             opened=feed.open;jobs=feed.jobs;current=feed.current;
             unread=feed.unread;
@@ -460,6 +461,10 @@ partial class Pet:Form {
             if(feed.notify && options.message)motion.inbox=true;
             if(!opened){motion.inbox=motion.finished=false;dotTime.Reset();pendingDot=false;}
             UpdateLimits();
+            // Switching tabs can leave the phase and job count unchanged.
+            // Redraw the cloud without advancing the animation clock.
+            var nextMain=MainJob;
+            if((previousMain==null?null:previousMain.id)!=(nextMain==null?null:nextMain.id))Present();
         }catch(Exception){
             if(active==feed){
                 active.Connection="读取异常，将自动重试";
